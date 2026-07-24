@@ -217,3 +217,39 @@ def test_rapidocr_passes_lang_type_without_artifacts(monkeypatch) -> None:
     assert params["Det.lang_type"] == "en"
     # No pinned paths: rapidocr resolves the models itself.
     assert params["Rec.model_path"] is None
+
+
+def test_rapidocr_latin_falls_back_to_ppocrv4_on_onnx(monkeypatch) -> None:
+    """Latin-script languages must use PP-OCRv4 on the onnx backend.
+
+    PP-OCRv6 (the onnx default) ships no ``latin`` recognizer, so requesting a
+    latin-script language previously aborted the conversion. The onnx path must
+    fall back to PP-OCRv4 for latin, as the torch path already does. See #3840.
+    """
+    captured_params: list[dict[str, object]] = []
+    _install_fake_rapidocr(monkeypatch, captured_params)
+
+    fake_typings = ModuleType("rapidocr.utils.typings")
+    fake_typings.LangDet = SimpleNamespace(EN="en", CH="ch", MULTI="multi")
+    fake_typings.LangRec = SimpleNamespace(EN="en", LATIN="latin", CH="ch")
+    fake_typings.OCRVersion = SimpleNamespace(PPOCRV4="PP-OCRv4")
+    fake_typings.ModelType = SimpleNamespace(MOBILE="mobile")
+    fake_utils = ModuleType("rapidocr.utils")
+    fake_utils.typings = fake_typings
+    monkeypatch.setitem(sys.modules, "rapidocr.utils", fake_utils)
+    monkeypatch.setitem(sys.modules, "rapidocr.utils.typings", fake_typings)
+
+    RapidOcrModel(
+        enabled=True,
+        artifacts_path=None,
+        options=RapidOcrOptions(lang=["de"], backend="onnxruntime"),
+        accelerator_options=AcceleratorOptions(),
+    )
+
+    assert len(captured_params) == 1
+    params = captured_params[0]
+    # A latin recognizer is requested...
+    assert params["Rec.lang_type"] == "latin"
+    # ...and the fix drops to PP-OCRv4, which provides one (PP-OCRv6 does not).
+    assert params["Rec.ocr_version"] == "PP-OCRv4"
+    assert params["Det.ocr_version"] == "PP-OCRv4"
